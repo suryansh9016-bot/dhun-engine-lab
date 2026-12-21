@@ -1,0 +1,54 @@
+name: Build Dhun
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download project zip
+        run: |
+          curl -L -o dhun.zip "https://muse.ai/files/1459906770544747/2494880524587719/n5uox1z54a9afdphlyns940r/dhun-engine-lab.zip"
+          ls -lh dhun.zip
+          mkdir -p project
+          unzip -o dhun.zip -d project
+          echo "--- project contents ---"
+          ls -la project
+          find project -maxdepth 3 -type f | head -n 100
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Accept Android licences
+        run: yes | sdkmanager --licenses || true
+
+      - name: Build debug APK
+        run: |
+          GRADLEW=$(find project -maxdepth 3 -name gradlew | head -n 1)
+          if [ -z "$GRADLEW" ]; then echo "gradlew not found"; find project -maxdepth 4; exit 1; fi
+          DIR=$(dirname "$GRADLEW")
+          echo "Building in $DIR"
+          cd "$DIR"
+          chmod +x gradlew
+          ./gradlew assembleDebug --stacktrace
+          echo "--- APKs ---"
+          find . -name "*.apk" -exec ls -lh {} \;
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Dhun
+          path: project/**/outputs/apk/debug/*.apk
+          if-no-files-found: error
