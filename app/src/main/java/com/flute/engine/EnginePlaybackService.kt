@@ -26,7 +26,20 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
+import java.io.IOException
 import java.io.InterruptedIOException
+
+/**
+ * Deterministic resolve failure (every leg failed with a logged
+ * reason). Distinct type so the load-error policy can refuse
+ * ExoPlayer's automatic data-source retries for it — Lab 1.0.2
+ * re-resolved the same dead track 4x per tap because the default
+ * policy retries IO errors. Only a transient HTTP 403/2004 on an
+ * already-resolved URL earns one in-place retry (onPlayerError).
+ */
+class ResolveFailedIOException(message: String) : IOException(message)
 
 /** UI-visible engine state (status chip + current song). */
 object EngineState {
@@ -91,7 +104,7 @@ class EnginePlaybackService : MediaSessionService() {
                 runBlocking { StreamResolver.resolve(videoId) }
             } catch (e: Exception) {
                 EngineState.status.value = "ERROR"
-                throw InterruptedIOException("resolve failed $videoId: ${e.message}")
+                throw ResolveFailedIOException("resolve failed $videoId: ${e.message}")
             }
             EngineState.status.value = resolved.sourceClient.uppercase()
             val headers = HashMap(resolved.headers)
@@ -110,9 +123,28 @@ class EnginePlaybackService : MediaSessionService() {
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(15000, 60000, 500, 1000)
             .build()
+        // No automatic load retries for deterministic resolve failure
+        // or stale-track cancellation; other IO errors keep defaults.
+        val loadErrorPolicy = object : DefaultLoadErrorHandlingPolicy() {
+            override fun getRetryDelayMsFor(
+                loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo
+            ): Long {
+                var cause: Throwable? = loadErrorInfo.exception
+                while (cause != null) {
+                    if (cause is ResolveFailedIOException ||
+                        cause is InterruptedIOException
+                    ) return C.TIME_UNSET
+                    cause = cause.cause
+                }
+                return super.getRetryDelayMsFor(loadErrorInfo)
+            }
+        }
         player = ExoPlayer.Builder(this)
             .setLoadControl(loadControl)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(resolvingFactory))
+            .setMediaSourceFactory(
+                DefaultMediaSourceFactory(resolvingFactory)
+                    .setLoadErrorHandlingPolicy(loadErrorPolicy)
+            )
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)
@@ -158,6 +190,17 @@ class EnginePlaybackService : MediaSessionService() {
             override fun onPlayerError(error: PlaybackException) {
                 val id = player.currentMediaItem?.mediaId ?: ""
                 val cause = error.cause
+                // Deterministic resolve failure: final line already
+                // logged by StreamResolver; stop here, never retry.
+                var chain: Throwable? = error
+                while (chain != null) {
+                    if (chain is ResolveFailedIOException) {
+                        EngineState.status.value = "ERROR"
+                        EngineLog.log("ERROR", "$id resolve failed — stopped, no retry loop")
+                        return
+                    }
+                    chain = chain.cause
+                }
                 if (cause is InterruptedIOException ||
                     error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED &&
                     (cause?.message?.contains("stale") == true)
@@ -169,10 +212,11 @@ class EnginePlaybackService : MediaSessionService() {
                     "ERROR",
                     "$id code=${error.errorCode} ${error.message} cause=${cause?.message}"
                 )
+                // Max 1 in-place retry, only for transient HTTP
+                // 403/2004 on an already-resolved URL.
                 val httpish = error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
-                    error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
-                    error.errorCode == 2004 || error.errorCode == 3003
-                if (!httpish || id.isEmpty() || retryCount >= 2) {
+                    error.errorCode == 2004
+                if (!httpish || id.isEmpty() || retryCount >= 1) {
                     EngineState.status.value = "ERROR"
                     return
                 }

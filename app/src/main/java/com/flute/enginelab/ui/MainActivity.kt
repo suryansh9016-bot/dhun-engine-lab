@@ -86,7 +86,7 @@ class MainActivity : ComponentActivity() {
         } catch (t: Throwable) {
             EngineLog.log("ERROR", "warmUp failed: ${t.javaClass.simpleName}: ${t.message}")
         }
-        EngineLog.log("PLAY", "Lab 1.0.2 open hua, screen ready")
+        EngineLog.log("PLAY", "Lab 1.0.3 open hua, screen ready")
         setContent {
             MaterialTheme {
                 Surface(Modifier.fillMaxSize(), color = Color(0xFF0B0B0B)) {

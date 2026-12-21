@@ -33,6 +33,9 @@ object StreamResolver {
 
     private data class CacheEntry(val stream: ResolvedStream, val atMs: Long)
     private val cache = ConcurrentHashMap<String, CacheEntry>()
+    // Resolve attempts per track, counted in the log so a retry loop
+    // is visible at a glance (Lab 1.0.2 repeated the same failure 4x).
+    private val attemptCounts = ConcurrentHashMap<String, Int>()
     private const val TTL_MS = 20 * 60 * 1000L
 
     fun warmUp() { client.refreshVisitorData() }
@@ -57,7 +60,8 @@ object StreamResolver {
             }
         }
         val start = System.currentTimeMillis()
-        EngineLog.log("RESOLVE", "$videoId start active=$activeVideoId next=$activeNextVideoId")
+        val attempt = attemptCounts.merge(videoId, 1, Int::plus) ?: 1
+        EngineLog.log("RESOLVE", "$videoId start attempt=$attempt active=$activeVideoId next=$activeNextVideoId")
         val winner: ResolvedStream = try {
             coroutineScope {
                 val inner = async(Dispatchers.IO) { innerTubeLeg(videoId) }
@@ -78,7 +82,16 @@ object StreamResolver {
                     }
                 }
                 inner.cancel(); newPipe.cancel()
-                result ?: throw IllegalStateException("both legs failed for $videoId")
+                result ?: run {
+                    // Deterministic failure: every leg already gave its
+                    // reason above. One final line, no auto-retry loop —
+                    // re-resolving the same track cannot change the answer.
+                    EngineLog.log(
+                        "ERROR",
+                        "$videoId final: all legs failed (attempt=$attempt) — no retry, tap another track or tap again manually"
+                    )
+                    throw IllegalStateException("both legs failed for $videoId")
+                }
             }
         } catch (e: CancellationException) {
             EngineLog.log("CANCEL", "aborted stale resolve for $videoId (active=$activeVideoId)")

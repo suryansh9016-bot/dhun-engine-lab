@@ -10,14 +10,23 @@ android {
         applicationId "com.flute.enginelab"
         minSdk 24
         targetSdk 34
-        versionCode 3
-        versionName "1.0.2"
+        versionCode 4
+        versionName "1.0.3"
     }
     buildTypes {
         release { minifyEnabled false }
         debug { minifyEnabled false }
     }
-    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+        // NewPipeExtractor v0.27.1 calls Java 10+ APIs absent on the
+        // Android runtime (e.g. URLDecoder.decode(String, Charset) —
+        // NoSuchMethodError on phone, Lab 1.0.2 log). Core library
+        // desugaring backports them; without this the NEWPIPE leg
+        // dies instantly on every track.
+        coreLibraryDesugaringEnabled true
+    }
     kotlinOptions { jvmTarget = '17' }
     buildFeatures { compose true }
     packaging { resources { excludes += ['META-INF/DEPENDENCIES', 'META-INF/LICENSE*', 'META-INF/NOTICE*'] } }
@@ -35,4 +44,8 @@ dependencies {
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'
     implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1'
     implementation 'com.github.TeamNewPipe:NewPipeExtractor:v0.27.1'
+    // NIO variant: the plain desugar_jdk_libs does not rewrite
+    // URLDecoder.decode(String, Charset) (verified in dex — call
+    // survived and would NoSuchMethodError again); _nio covers it.
+    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs_nio:2.1.4'
 }
