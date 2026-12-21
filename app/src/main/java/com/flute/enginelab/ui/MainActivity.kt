@@ -78,6 +78,15 @@ import java.net.URL
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Android 13+: without runtime POST_NOTIFICATIONS the media
+        // notification card stays hidden even though playback works.
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(
+                arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1001)
+        }
         installCrashHandler()
         showPreviousCrash()
         // Non-essential startup work must never kill the search screen.
@@ -86,7 +95,7 @@ class MainActivity : ComponentActivity() {
         } catch (t: Throwable) {
             EngineLog.log("ERROR", "warmUp failed: ${t.javaClass.simpleName}: ${t.message}")
         }
-        EngineLog.log("PLAY", "Lab 1.0.3 open hua, screen ready")
+        EngineLog.log("PLAY", "Lab 1.0.4 open hua, screen ready")
         setContent {
             MaterialTheme {
                 Surface(Modifier.fillMaxSize(), color = Color(0xFF0B0B0B)) {
@@ -158,14 +167,16 @@ fun DhunScreen() {
             EngineLog.log("ERROR", "player service connect start failed: ${t.javaClass.simpleName}: ${t.message}")
             null
         }
+        var uiListener: Player.Listener? = null
         future?.addListener({
             try {
                 val c = future.get()
                 controller = c
                 EngineLog.log("NOTIF", "player service connected")
-                c.addListener(object : Player.Listener {
+                uiListener = object : Player.Listener {
                     override fun onIsPlayingChanged(p: Boolean) { isPlaying = p }
-                })
+                }
+                c.addListener(uiListener!!)
             } catch (t: Throwable) {
                 val cause = (t as? java.util.concurrent.ExecutionException)?.cause ?: t
                 EngineLog.log(
@@ -174,7 +185,12 @@ fun DhunScreen() {
                 )
             }
         }, MoreExecutors.directExecutor())
-        onDispose { future?.let { MediaController.releaseFuture(it) } }
+        onDispose {
+            // Remove our listener before releasing, else reopening
+            // the screen stacks duplicate listeners/ghost state.
+            uiListener?.let { l -> controller?.removeListener(l) }
+            future?.let { MediaController.releaseFuture(it) }
+        }
     }
 
     LaunchedEffect(controller) {
@@ -197,8 +213,10 @@ fun DhunScreen() {
                 songs = StreamResolver.searchClient.search(q.trim())
             } catch (e: CancellationException) {
                 // Normal debounce behaviour: a newer keystroke cancelled
-                // this search. Not a failure — log as CANCEL.
+                // this search. Log as CANCEL and RETHROW — swallowing
+                // cancellation breaks structured concurrency.
                 EngineLog.log("CANCEL", "search cancelled (debounce) \"$q\"")
+                throw e
             } catch (e: Exception) {
                 EngineLog.log("SEARCH", "failed: ${e.javaClass.simpleName}: ${e.message}")
             } finally {
@@ -313,10 +331,20 @@ fun DhunScreen() {
                     Text(status, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
             }
+            // Seek ONCE when the drag finishes: seeking on every
+            // onValueChange fired dozens of seek commands per drag.
+            var scrubFrac by remember { mutableStateOf<Float?>(null) }
             Slider(
-                value = if (durationMs > 0) positionMs.toFloat() / durationMs else 0f,
-                onValueChange = { frac ->
-                    if (durationMs > 0) controller?.seekTo((frac * durationMs).toLong())
+                value = scrubFrac
+                    ?: if (durationMs > 0) positionMs.toFloat() / durationMs else 0f,
+                onValueChange = { scrubFrac = it },
+                onValueChangeFinished = {
+                    val frac = scrubFrac
+                    scrubFrac = null
+                    if (frac != null && durationMs > 0) {
+                        controller?.seekTo((frac * durationMs).toLong())
+                        EngineLog.log("PLAY", "seek to ${(frac * durationMs).toLong()}ms")
+                    }
                 },
             )
             Row(verticalAlignment = Alignment.CenterVertically) {

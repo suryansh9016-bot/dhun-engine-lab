@@ -10,11 +10,11 @@ android {
         applicationId "com.flute.enginelab"
         minSdk 24
         targetSdk 34
-        versionCode 4
-        versionName "1.0.3"
+        versionCode 5
+        versionName "1.0.4"
     }
     buildTypes {
-        release { minifyEnabled false }
+        release { minifyEnabled false; proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro' }
         debug { minifyEnabled false }
     }
     compileOptions {
@@ -29,7 +29,7 @@ android {
     }
     kotlinOptions { jvmTarget = '17' }
     buildFeatures { compose true }
-    packaging { resources { excludes += ['META-INF/DEPENDENCIES', 'META-INF/LICENSE*', 'META-INF/NOTICE*'] } }
+    packaging { resources { excludes += ['META-INF/DEPENDENCIES', 'META-INF/LICENSE*', 'META-INF/NOTICE*', 'META-INF/AL2.0', 'META-INF/LGPL2.1'] } }
 }
 dependencies {
     implementation 'androidx.activity:activity-compose:1.9.2'

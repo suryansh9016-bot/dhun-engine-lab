@@ -19,13 +19,16 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.session.MediaSession
+import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSessionService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import java.io.IOException
@@ -100,8 +103,21 @@ class EnginePlaybackService : MediaSessionService() {
                 throw InterruptedIOException("stale $videoId")
             }
             EngineState.status.value = "RESOLVING"
+            // Bounded resolve: a hung leg must not freeze the loader
+            // thread (and the tap) forever. 10s cap; blocking socket
+            // reads inside legs have their own timeouts.
             val resolved = try {
-                runBlocking { StreamResolver.resolve(videoId) }
+                runBlocking {
+                    withTimeoutOrNull(10_000) { StreamResolver.resolve(videoId) }
+                } ?: throw ResolveFailedIOException(
+                    "resolve timeout 10s $videoId")
+            } catch (e: CancellationException) {
+                // Stale track: cancellation, not a resolve failure —
+                // never feed it into the retry/error path.
+                throw InterruptedIOException("stale $videoId")
+            } catch (e: ResolveFailedIOException) {
+                EngineState.status.value = "ERROR"
+                throw e
             } catch (e: Exception) {
                 EngineState.status.value = "ERROR"
                 throw ResolveFailedIOException("resolve failed $videoId: ${e.message}")
@@ -153,6 +169,7 @@ class EnginePlaybackService : MediaSessionService() {
                 true,
             )
             .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
 
         player.addListener(object : Player.Listener {
@@ -224,13 +241,16 @@ class EnginePlaybackService : MediaSessionService() {
                 retryVideoId = id
                 retrying = true
                 EngineState.status.value = "RESOLVING"
+                // Capture the alternate BEFORE evicting: evict first
+                // (old order) made alternateOf() always return null.
+                val alternate = StreamResolver.alternateOf(id)
                 StreamResolver.evict(id)
                 val index = player.currentMediaItemIndex
                 val pos = player.currentPosition
                 EngineLog.log("ERROR", "$id in-place retry index=$index attempt=$retryCount")
                 scope.launch {
                     try {
-                        val alt = StreamResolver.alternateOf(id)
+                        val alt = alternate
                         if (alt != null && retryCount == 1) {
                             StreamResolver.putCache(id, alt)
                             EngineLog.log("RESOLVE", "$id alternate itag=${alt.itag} for retry")
@@ -240,6 +260,9 @@ class EnginePlaybackService : MediaSessionService() {
                         player.seekTo(index, pos)
                         player.prepare()
                         player.play()
+                    } catch (e: CancellationException) {
+                        retrying = false
+                        throw e
                     } catch (e: Exception) {
                         retrying = false
                         EngineState.status.value = "ERROR"
@@ -262,6 +285,14 @@ class EnginePlaybackService : MediaSessionService() {
             override fun seekToPrevious() { EngineLog.log("NOTIF", "prev"); super.seekToPrevious() }
         }
 
+        // Explicit provider + monochrome small icon + our channel,
+        // so the card never renders blank/iconless on Android 13+.
+        setMediaNotificationProvider(
+            DefaultMediaNotificationProvider(
+                this, { 1001 }, "flute_lab_playback",
+                com.flute.enginelab.R.string.lab_channel_name,
+            ).apply { setSmallIcon(com.flute.enginelab.R.drawable.ic_lab) }
+        )
         session = MediaSession.Builder(this, forwarding)
             .setId("dhun_lab_session")
             .build()

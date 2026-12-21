@@ -52,7 +52,14 @@ object StreamResolver {
     suspend fun resolve(videoId: String, forceFresh: Boolean = false): ResolvedStream {
         if (!forceFresh) {
             cache[videoId]?.let {
-                if (System.currentTimeMillis() - it.atMs < TTL_MS) {
+                // Honour the URL's own expire= timestamp too: a cached
+                // googlevideo link past expiry only earns a 403.
+                val expireSec = Regex("[?&]expire=(\\d+)")
+                    .find(it.stream.url)?.groupValues?.get(1)?.toLongOrNull()
+                val urlExpired = expireSec != null &&
+                    System.currentTimeMillis() / 1000 >= expireSec - 60
+                if (!urlExpired &&
+                    System.currentTimeMillis() - it.atMs < TTL_MS) {
                     EngineLog.log("RESOLVE", "$videoId CACHE itag=${it.stream.itag} src=${it.stream.sourceClient}")
                     return it.stream
                 }
@@ -174,6 +181,9 @@ object StreamResolver {
     }
 
     fun putCache(videoId: String, stream: ResolvedStream) {
-        cache[videoId] = CacheEntry(stream, System.currentTimeMillis())
+        // Keep the original mint time: an alternate-format URL was
+        // fetched with the primary, resetting TTL here would keep a
+        // stale link alive past its real expiry.
+        cache[videoId] = CacheEntry(stream, stream.fetchedAtMs)
     }
 }

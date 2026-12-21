@@ -7,6 +7,7 @@ import org.schabi.newpipe.extractor.ServiceList;
 import org.schabi.newpipe.extractor.downloader.Downloader;
 import org.schabi.newpipe.extractor.downloader.Request;
 import org.schabi.newpipe.extractor.downloader.Response;
+import org.schabi.newpipe.extractor.localization.Localization;
 import org.schabi.newpipe.extractor.stream.AudioStream;
 import org.schabi.newpipe.extractor.stream.AudioTrackType;
 import org.schabi.newpipe.extractor.stream.StreamInfo;
@@ -45,7 +46,7 @@ final class NewPipeFallback {
     private static synchronized boolean init() {
         if (initialized) return true;
         try {
-            NewPipe.init(new FluteDownloader());
+            NewPipe.init(new FluteDownloader(), Localization.DEFAULT);
             initialized = true;
         } catch (Throwable e) {
             Log.w(TAG, "NewPipe.init failed", e);
@@ -100,7 +101,12 @@ final class NewPipeFallback {
                     return Long.compare(b.getBitrate(), a.getBitrate());
                 }
             });
-            sorted.removeIf(s -> s.getUrl() == null || s.getUrl().isEmpty());
+            // Skip blank, live/HLS manifest and non-audio URLs: a
+            // .m3u8 handed to the progressive source = silence/error.
+            sorted.removeIf(s -> s.getUrl() == null || s.getUrl().isEmpty()
+                    || s.getUrl().contains(".m3u8")
+                    || mimeOf(s).contains("mpegurl")
+                    || mimeOf(s).contains("video/"));
             if (sorted.isEmpty()) {
                 out.error = "NewPipeExtractor: no playable audio streams";
                 DiagnosticsLog.log("ENGINE", "NewPipeExtractor FAILED for \""
@@ -207,15 +213,22 @@ final class NewPipeFallback {
                 conn.setConnectTimeout(6000);
                 conn.setReadTimeout(8000);
                 conn.setRequestMethod(method);
-                conn.setRequestProperty("User-Agent", USER_AGENT);
-                conn.setRequestProperty("Accept-Language", "en-US,en;q=0.9");
+                // Forward every request header exactly once (incl.
+                // Cookie); only add our UA/language when the
+                // extractor did not set its own — addRequestProperty
+                // on top of a set UA would send TWO User-Agent lines.
                 Map<String, List<String>> headers = request.headers();
+                boolean hasUa = false, hasLang = false;
                 if (headers != null) {
                     for (Map.Entry<String, List<String>> e : headers.entrySet()) {
                         if (e.getKey() == null) continue;
+                        if (e.getKey().equalsIgnoreCase("User-Agent")) hasUa = true;
+                        if (e.getKey().equalsIgnoreCase("Accept-Language")) hasLang = true;
                         for (String v : e.getValue()) conn.addRequestProperty(e.getKey(), v);
                     }
                 }
+                if (!hasUa) conn.setRequestProperty("User-Agent", USER_AGENT);
+                if (!hasLang) conn.setRequestProperty("Accept-Language", "en-US,en;q=0.9");
                 byte[] data = request.dataToSend();
                 if (data != null && data.length > 0) {
                     conn.setDoOutput(true);
@@ -224,8 +237,17 @@ final class NewPipeFallback {
                 }
                 int code = conn.getResponseCode();
                 String message = conn.getResponseMessage();
-                Map<String, List<String>> respHeaders =
-                        conn.getHeaderFields() == null ? new HashMap<>() : conn.getHeaderFields();
+                // Extractor expects lowercase keys; HttpURLConnection
+                // also puts a null key (status line) in the map.
+                Map<String, List<String>> respHeaders = new HashMap<>();
+                if (conn.getHeaderFields() != null) {
+                    for (Map.Entry<String, List<String>> e
+                            : conn.getHeaderFields().entrySet()) {
+                        if (e.getKey() == null) continue;
+                        respHeaders.put(e.getKey().toLowerCase(java.util.Locale.ROOT),
+                                e.getValue());
+                    }
+                }
                 InputStream in = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
                 String body = "";
                 if (in != null) body = readAll(in, System.currentTimeMillis() + 15000);
