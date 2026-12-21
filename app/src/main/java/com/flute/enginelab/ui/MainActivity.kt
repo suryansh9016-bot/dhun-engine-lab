@@ -67,6 +67,7 @@ import com.flute.engine.EngineState
 import com.flute.engine.Song
 import com.flute.engine.StreamResolver
 import com.google.common.util.concurrent.MoreExecutors
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -85,7 +86,7 @@ class MainActivity : ComponentActivity() {
         } catch (t: Throwable) {
             EngineLog.log("ERROR", "warmUp failed: ${t.javaClass.simpleName}: ${t.message}")
         }
-        EngineLog.log("PLAY", "Lab 1.0.1 open hua, screen ready")
+        EngineLog.log("PLAY", "Lab 1.0.2 open hua, screen ready")
         setContent {
             MaterialTheme {
                 Surface(Modifier.fillMaxSize(), color = Color(0xFF0B0B0B)) {
@@ -194,10 +195,16 @@ fun DhunScreen() {
             searching = true
             try {
                 songs = StreamResolver.searchClient.search(q.trim())
+            } catch (e: CancellationException) {
+                // Normal debounce behaviour: a newer keystroke cancelled
+                // this search. Not a failure — log as CANCEL.
+                EngineLog.log("CANCEL", "search cancelled (debounce) \"$q\"")
             } catch (e: Exception) {
-                EngineLog.log("SEARCH", "failed: ${e.message}")
+                EngineLog.log("SEARCH", "failed: ${e.javaClass.simpleName}: ${e.message}")
             } finally {
-                searching = false
+                // A cancelled job must not clear the spinner of the
+                // newer search that replaced it.
+                if (searchJob?.isActive != true) searching = false
             }
         }
     }

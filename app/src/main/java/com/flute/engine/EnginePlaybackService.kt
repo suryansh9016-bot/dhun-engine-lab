@@ -102,8 +102,13 @@ class EnginePlaybackService : MediaSessionService() {
                 .build()
         }
 
+        // Media3 invariants: minBufferMs >= bufferForPlaybackMs and
+        // >= bufferForPlaybackAfterRebufferMs, maxBufferMs >= minBufferMs.
+        // (Was 500/15000/500/1000 — minBuffer 500 < afterRebuffer 1000
+        // threw IllegalArgumentException and the service never started.)
+        // Fast start kept: play after 500ms buffered, resume after 1000ms.
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(500, 15000, 500, 1000)
+            .setBufferDurationsMs(15000, 60000, 500, 1000)
             .build()
         player = ExoPlayer.Builder(this)
             .setLoadControl(loadControl)
