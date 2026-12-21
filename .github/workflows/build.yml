@@ -18,9 +18,14 @@ jobs:
           ls -lh dhun.zip
           mkdir -p project
           unzip -o dhun.zip -d project
-          echo "--- project contents ---"
           ls -la project
           find project -maxdepth 3 -type f | head -n 100
+          echo "--- original workflow ---"
+          cat project/.github/workflows/build.yml || true
+          echo "--- gradle files ---"
+          cat project/build.gradle || cat project/build.gradle.kts || true
+          cat project/app/build.gradle || cat project/app/build.gradle.kts || true
+          cat project/gradle/wrapper/gradle-wrapper.properties || true
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -28,22 +33,25 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Accept Android licences
-        run: yes | sdkmanager --licenses || true
+      - name: Use preinstalled Android SDK
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
+          ls -la "$ANDROID_HOME" || ls -la /usr/local/lib/android/sdk || true
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
+          which sdkmanager || find "$ANDROID_HOME" -name sdkmanager 2>/dev/null | head
+          yes | sdkmanager --licenses || true
+          sdkmanager --list_installed || true
 
       - name: Build debug APK
         run: |
           GRADLEW=$(find project -maxdepth 3 -name gradlew | head -n 1)
-          if [ -z "$GRADLEW" ]; then echo "gradlew not found"; find project -maxdepth 4; exit 1; fi
+          if [ -z "$GRADLEW" ]; then echo "gradlew not found"; exit 1; fi
           DIR=$(dirname "$GRADLEW")
           echo "Building in $DIR"
           cd "$DIR"
           chmod +x gradlew
           ./gradlew assembleDebug --stacktrace
-          echo "--- APKs ---"
           find . -name "*.apk" -exec ls -lh {} \;
 
       - name: Upload APK
