@@ -52,8 +52,27 @@ class EnginePlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
-        createChannel()
-        StreamResolver.warmUp()
+        // A failure here must not crash the whole app on open: log it,
+        // leave session null, and let the UI show the error instead.
+        try {
+            onCreateInternal()
+        } catch (t: Throwable) {
+            EngineLog.log(
+                "ERROR",
+                "playback service start failed: ${t.javaClass.simpleName}: ${t.message}"
+            )
+            session = null
+            stopSelf()
+        }
+    }
+
+    private fun onCreateInternal() {
+        try { createChannel() } catch (t: Throwable) {
+            EngineLog.log("ERROR", "notification channel failed: ${t.message}")
+        }
+        try { StreamResolver.warmUp() } catch (t: Throwable) {
+            EngineLog.log("ERROR", "warmUp failed: ${t.message}")
+        }
 
         val httpFactory = DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(true)
@@ -202,11 +221,16 @@ class EnginePlaybackService : MediaSessionService() {
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        if (!player.playWhenReady || player.mediaItemCount == 0) stopSelf()
+        if (!::player.isInitialized || !player.playWhenReady || player.mediaItemCount == 0) {
+            stopSelf()
+        }
     }
 
     override fun onDestroy() {
-        session?.run { player.release(); release() }
+        try {
+            session?.run { player.release(); release() }
+        } catch (_: Throwable) {
+        }
         session = null
         super.onDestroy()
     }

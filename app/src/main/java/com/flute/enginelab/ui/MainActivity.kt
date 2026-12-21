@@ -77,13 +77,51 @@ import java.net.URL
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        StreamResolver.warmUp()
+        installCrashHandler()
+        showPreviousCrash()
+        // Non-essential startup work must never kill the search screen.
+        try {
+            StreamResolver.warmUp()
+        } catch (t: Throwable) {
+            EngineLog.log("ERROR", "warmUp failed: ${t.javaClass.simpleName}: ${t.message}")
+        }
+        EngineLog.log("PLAY", "Lab 1.0.1 open hua, screen ready")
         setContent {
             MaterialTheme {
                 Surface(Modifier.fillMaxSize(), color = Color(0xFF0B0B0B)) {
                     DhunScreen()
                 }
             }
+        }
+    }
+
+    /** Save any crash stack trace to a file so the next open shows it
+     *  in the on-screen log (Copy Log can send it for diagnosis). */
+    private fun installCrashHandler() {
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            try {
+                val trace = java.io.StringWriter().also {
+                    error.printStackTrace(java.io.PrintWriter(it))
+                }.toString()
+                java.io.File(filesDir, "lab-crash.log")
+                    .writeText("${java.util.Date()} thread=${thread.name}\n$trace")
+            } catch (_: Throwable) {
+                // Never let the crash handler itself crash.
+            }
+            previous?.uncaughtException(thread, error)
+        }
+    }
+
+    private fun showPreviousCrash() {
+        try {
+            val f = java.io.File(filesDir, "lab-crash.log")
+            if (f.exists()) {
+                val text = f.readText().take(3000)
+                EngineLog.log("ERROR", "pichla crash:\n$text")
+                f.delete()
+            }
+        } catch (_: Throwable) {
         }
     }
 }
@@ -107,18 +145,35 @@ fun DhunScreen() {
     val logLines by EngineLog.lines.collectAsState()
 
     DisposableEffect(Unit) {
-        val token = SessionToken(
-            context, ComponentName(context, EnginePlaybackService::class.java)
-        )
-        val future = MediaController.Builder(context, token).buildAsync()
-        future.addListener({
-            val c = future.get()
-            controller = c
-            c.addListener(object : Player.Listener {
-                override fun onIsPlayingChanged(p: Boolean) { isPlaying = p }
-            })
+        // Service connection failure must NOT crash the app on open:
+        // future.get() throws ExecutionException if the service died,
+        // and an uncaught throw here kills the whole process.
+        val future = try {
+            val token = SessionToken(
+                context, ComponentName(context, EnginePlaybackService::class.java)
+            )
+            MediaController.Builder(context, token).buildAsync()
+        } catch (t: Throwable) {
+            EngineLog.log("ERROR", "player service connect start failed: ${t.javaClass.simpleName}: ${t.message}")
+            null
+        }
+        future?.addListener({
+            try {
+                val c = future.get()
+                controller = c
+                EngineLog.log("NOTIF", "player service connected")
+                c.addListener(object : Player.Listener {
+                    override fun onIsPlayingChanged(p: Boolean) { isPlaying = p }
+                })
+            } catch (t: Throwable) {
+                val cause = (t as? java.util.concurrent.ExecutionException)?.cause ?: t
+                EngineLog.log(
+                    "ERROR",
+                    "player service connect failed: ${cause.javaClass.simpleName}: ${cause.message} — search chalega, play nahi"
+                )
+            }
         }, MoreExecutors.directExecutor())
-        onDispose { MediaController.releaseFuture(future) }
+        onDispose { future?.let { MediaController.releaseFuture(it) } }
     }
 
     LaunchedEffect(controller) {
@@ -189,7 +244,10 @@ fun DhunScreen() {
                 Row(
                     Modifier.fillMaxWidth()
                         .clickable {
-                            val c = controller ?: return@clickable
+                            val c = controller ?: run {
+                                EngineLog.log("ERROR", "tap hua lekin player service connected nahi hai")
+                                return@clickable
+                            }
                             EngineState.tapAtMs = System.currentTimeMillis()
                             StreamResolver.activeVideoId = song.videoId
                             StreamResolver.activeNextVideoId =
