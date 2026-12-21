@@ -18,12 +18,14 @@ jobs:
           ls -lh dhun.zip
           mkdir -p project
           unzip -o dhun.zip -d project
-          ls -la project
-          echo "--- ForwardingPlayer before ---"
-          grep -n ForwardingPlayer project/app/src/main/java/com/flute/engine/EnginePlaybackService.kt | head -n 20
           sed -i -E 's/^import .*ForwardingPlayer.*$/import androidx.media3.common.ForwardingPlayer/' project/app/src/main/java/com/flute/engine/EnginePlaybackService.kt
-          echo "--- imports after ---"
-          head -n 30 project/app/src/main/java/com/flute/engine/EnginePlaybackService.kt
+          echo "--- FluteStreamResolver refs ---"
+          grep -rn FluteStreamResolver project/app/src/main/java | head -n 80 || true
+          echo "--- source files ---"
+          find project/app/src/main/java -type f | sort
+          DEF=$(grep -rlE "(class|object) FluteStreamResolver" project/app/src/main/java | head -n 1 || true)
+          echo "DEF=$DEF"
+          if [ -n "$DEF" ]; then head -n 20 "$DEF"; PKG=$(grep -m1 '^package' "$DEF" | sed -E 's/package[[:space:]]+([^;[:space:]]+).*/\1/'); echo "PKG=$PKG"; TARGET=project/app/src/main/java/com/flute/engine/innertube/InnerTubeClient.java; grep -q "import $PKG.FluteStreamResolver;" "$TARGET" || sed -i "0,/^package.*/s//&\nimport $PKG.FluteStreamResolver;/" "$TARGET"; head -n 20 "$TARGET"; fi
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -49,7 +51,7 @@ jobs:
             if grep -q "429" /tmp/build.log; then echo "rate limited, sleeping 45s"; sleep 45; else break; fi
           done
           echo "=== SHORT ERRORS ==="
-          grep -E "^e: |^error:|FAILED|What went wrong|Could not GET" /tmp/build.log | sed -E 's|file:///home/runner/work/[^ ]*/project/||g' | head -n 100
+          grep -E "^e: |error:|FAILED|What went wrong|Could not GET" /tmp/build.log | sed -E 's|file:///home/runner/work/[^ ]*/project/||g' | head -n 100
           echo "=== TAIL ==="
           tail -n 40 /tmp/build.log
           find . -name "*.apk" -exec ls -lh {} \;
