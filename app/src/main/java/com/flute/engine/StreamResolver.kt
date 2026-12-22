@@ -26,6 +26,8 @@ import java.util.concurrent.ConcurrentHashMap
  */
 object StreamResolver {
     private val client = InnerTubeClient()
+    /** Lab PoToken A/B test ke liye wahi client (visitorData shared). */
+    val innerTubeClient: InnerTubeClient get() = client
     val searchClient = InnertubeSearchClient(client)
 
     @Volatile var activeVideoId: String = ""

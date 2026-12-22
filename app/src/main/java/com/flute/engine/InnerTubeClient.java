@@ -298,6 +298,125 @@ public class InnerTubeClient {
         void onResult(List<Track> tracks, String clientUsed, String error);
     }
 
+
+    // ------------------------------------------------------------------
+    // PoToken lab test (2026-12-22) — LAB ONLY, not in Flute.
+    // A/B proof: same video, same client, with vs without web-minted
+    // PoToken. Returns one log-ready line per leg; never throws.
+    // ------------------------------------------------------------------
+
+    /** Synchronous visitorData fetch for the test (refreshVisitorData
+     *  is async fire-and-forget, which made cold tests racy). */
+    public String visitorDataSync() {
+        if (!visitorData.isEmpty()) return visitorData;
+        try {
+            HttpURLConnection conn = (HttpURLConnection)
+                    new URL("https://music.youtube.com/").openConnection();
+            conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+            conn.setReadTimeout(READ_TIMEOUT_MS);
+            conn.setRequestProperty("User-Agent", WEB_REMIX.userAgent);
+            if (conn.getResponseCode() == 200) {
+                String html = readAll(conn.getInputStream());
+                Matcher m = Pattern.compile("\"visitorData\"\\s*:\\s*\"([^\"]+)\"")
+                        .matcher(html);
+                if (m.find()) visitorData = m.group(1);
+            }
+            conn.disconnect();
+        } catch (Exception e) {
+            Log.w(TAG, "visitorDataSync failed", e);
+        }
+        return visitorData;
+    }
+
+    public String currentVisitorData() { return visitorData; }
+
+    /** One /player leg for the A/B test. playerPot empty = bina token.
+     *  streamingPot non-empty = pot= appended to the audio URL before
+     *  the range probe. Log line carries status/reason/itag/HTTP. */
+    public String testPlayerLegSync(String videoId, String clientName,
+                                    String playerPot, String streamingPot) {
+        ClientDef c = "IOS".equals(clientName) ? IOS : ANDROID_VR;
+        String mode = (playerPot == null || playerPot.isEmpty())
+                ? "bina-token" : "token-ke-saath";
+        long start = System.currentTimeMillis();
+        try {
+            JSONObject body = baseContext(c);
+            body.put("videoId", videoId);
+            body.put("contentCheckOk", true);
+            body.put("racyCheckOk", true);
+            JSONObject playback = new JSONObject();
+            playback.put("html5Preference", "HTML5_PREF_WANTS");
+            playback.put("signatureTimestamp", 20110);
+            JSONObject contentCtx = new JSONObject();
+            contentCtx.put("contentPlaybackContext", playback);
+            body.put("playbackContext", contentCtx);
+            if (playerPot != null && !playerPot.isEmpty()) {
+                JSONObject sid = new JSONObject();
+                sid.put("poToken", playerPot);
+                body.put("serviceIntegrityDimensions", sid);
+            }
+            JSONObject res = postOnce(HOSTS[2], "player", body, c, 8000);
+            StreamResult r = parsePlayer(res, c.name, videoId, "");
+            long ms = System.currentTimeMillis() - start;
+            StringBuilder sb = new StringBuilder();
+            sb.append(c.name).append(' ').append(mode)
+              .append(" status=").append(r.playabilityStatus.isEmpty() ? "?" : r.playabilityStatus);
+            if (!r.playabilityReason.isEmpty())
+                sb.append(" reason=\"").append(r.playabilityReason).append('"');
+            sb.append(" itag=").append(r.itag)
+              .append(r.sabrOnly ? " SABR-only" : "")
+              .append(r.cipherOnly ? " cipher-only" : "")
+              .append(" url=").append(r.url.isEmpty() ? "nahi" : "mila")
+              .append(' ').append(ms).append("ms");
+            if (!r.url.isEmpty()) {
+                String probeUrl = r.url;
+                if (streamingPot != null && !streamingPot.isEmpty()) {
+                    probeUrl += (probeUrl.contains("?") ? "&" : "?")
+                            + "pot=" + java.net.URLEncoder.encode(streamingPot, "UTF-8");
+                    sb.append(" pot=lagaya");
+                }
+                sb.append(" URL-probe=").append(probeAudioUrl(probeUrl, c.userAgent));
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            return c.name + " " + mode + " FAIL "
+                    + (System.currentTimeMillis() - start) + "ms: " + e.getMessage();
+        }
+    }
+
+    /** Range-GET the first bytes exactly as ExoPlayer would (same UA):
+     *  206/200 = bajega, 403 = URL reject. Reads at most 64KB. */
+    private String probeAudioUrl(String url, String ua) {
+        long start = System.currentTimeMillis();
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(url).openConnection();
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(8000);
+            conn.setRequestProperty("User-Agent", ua);
+            conn.setRequestProperty("Range", "bytes=0-65535");
+            int code = conn.getResponseCode();
+            int read = 0;
+            if (code == 200 || code == 206) {
+                InputStream in = conn.getInputStream();
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    read += n;
+                    if (read >= 65536) break;
+                }
+                in.close();
+            }
+            return "HTTP " + code + " " + read + "B "
+                    + (System.currentTimeMillis() - start) + "ms"
+                    + (code == 403 ? " (URL REJECT)" : "");
+        } catch (Exception e) {
+            return "FAIL " + e.getClass().getSimpleName() + ": " + e.getMessage();
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
     /** v2.4 RDAMVM Song Radio result: the radio tracks PLUS the
      *  continuation token for the next batch. The web side stores the
      *  token per videoId (radioCont) and spends it on /next

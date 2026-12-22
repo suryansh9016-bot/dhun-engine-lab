@@ -65,6 +65,7 @@ import com.flute.engine.EngineLog
 import com.flute.engine.EnginePlaybackService
 import com.flute.engine.EngineState
 import com.flute.engine.Song
+import com.flute.engine.PoTokenTest
 import com.flute.engine.StreamResolver
 import com.google.common.util.concurrent.MoreExecutors
 import kotlinx.coroutines.CancellationException
@@ -95,7 +96,7 @@ class MainActivity : ComponentActivity() {
         } catch (t: Throwable) {
             EngineLog.log("ERROR", "warmUp failed: ${t.javaClass.simpleName}: ${t.message}")
         }
-        EngineLog.log("PLAY", "Lab 1.0.4 open hua, screen ready")
+        EngineLog.log("PLAY", "Lab 1.1.0 PoToken test open hua, screen ready")
         setContent {
             MaterialTheme {
                 Surface(Modifier.fillMaxSize(), color = Color(0xFF0B0B0B)) {
@@ -262,6 +263,23 @@ fun DhunScreen() {
                 Text(if (searching) "..." else "Search")
             }
         }
+        Spacer(Modifier.height(8.dp))
+        Button(
+            onClick = {
+                val first = songs.firstOrNull()
+                if (first == null) {
+                    EngineLog.log("POTOKEN", "pehle gaana search karo, fir PoToken Test dabao")
+                } else {
+                    scope.launch {
+                        PoTokenTest.run(
+                            context, first.videoId, first.title,
+                            songs.getOrNull(1)?.videoId
+                        )
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text("PoToken Test (pehla search result)") }
         Spacer(Modifier.height(8.dp))
 
         LazyColumn(Modifier.weight(1f)) {
